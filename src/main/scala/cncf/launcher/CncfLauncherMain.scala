@@ -6,7 +6,8 @@ import java.nio.file.Files
 /*
  * @since   May. 17, 2026
  *  version Jun.  8, 2026
- * @version Aug.  6, 2026
+ *  version Aug.  6, 2026
+ * @version Oct. 18, 2026
  * @author  ASAMI, Tomoharu
  */
 object CncfLauncherMain {
@@ -14,7 +15,17 @@ object CncfLauncherMain {
     LauncherPaths.admitApplicationHome()
     val effectiveargs = _args_from_file().getOrElse(args.toVector)
     val code =
-      try CncfLauncher().run(effectiveargs)
+      try {
+        if (effectiveargs.headOption.contains("platform"))
+          PlatformSubcomponentCommand.run(effectiveargs.tail)
+        else {
+          val result = CncfLauncher().run(effectiveargs)
+          if (effectiveargs.isEmpty || Set(Vector("help"), Vector("--help"), Vector("-h"),
+            Vector("launcher", "help"), Vector("launcher", "--help")).contains(effectiveargs))
+            println("Platform payload staging: cncf platform --help")
+          result
+        }
+      }
       catch {
         case e: CncfException =>
           Console.err.println(e.getMessage)

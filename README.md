@@ -9,6 +9,14 @@ server against local component sources.
 
 ## Usage
 
+For the first bundled native Textus Control Center route, use
+`cncf platform stage --car /absolute/app.car --id org.simplemodeling.textus.controlcenter.menubar --os darwin --arch arm64 --destination /absolute/new-stage`.
+It stages unchanged payload bytes and emits `selection.json` for Textus's
+`menu-bar install`; it runs no payload executable. See `cncf platform --help`
+and [platform subcomponent staging](docs/spec/platform-subcomponent-staging.md)
+for the schema, path checks and limits. Separate CAR distribution and the
+remaining producer Phase 2 roadmap stay outstanding.
+
 ```bash
 cncf runtime current
 cncf runtime refresh
