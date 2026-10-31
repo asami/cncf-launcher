@@ -1,11 +1,12 @@
 package cncf.launcher
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, LinkOption, Path}
 
 /*
  * @since   Jun. 29, 2026
- * @version Jul. 27, 2026
+ *  version Jul. 27, 2026
+ * @version Oct. 31, 2026
  * @author  ASAMI, Tomoharu
  */
 object CliInstaller {
@@ -15,9 +16,10 @@ object CliInstaller {
   ): Path = {
     val bindir = command.binDir.map(p => paths.cwd.resolve(p).normalize).getOrElse(paths.home.resolve("bin"))
     val target = bindir.resolve(command.installedName)
-    if (Files.exists(target) && !command.overwrite)
+    if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && !command.overwrite)
       throw CncfException(s"CLI command already exists: ${target}; use --overwrite")
     Files.createDirectories(bindir)
+    if (Files.isSymbolicLink(target)) Files.delete(target)
     Files.writeString(target, cncfScript(paths, command), StandardCharsets.UTF_8)
     target.toFile.setExecutable(true, false)
     target
@@ -27,7 +29,12 @@ object CliInstaller {
     paths: LauncherPaths,
     command: CncfCommand.InstallCli
   ): String = {
-    val fixedtarget = paths.cwd.resolve(command.projectDev.getOrElse(".")).normalize.toAbsolutePath.normalize.toString
+    val fixedtarget = command.publishedTarget.map(target => target.copy(
+      version = target.version.orElse(Some("newest"))
+    ).display).getOrElse(
+      paths.cwd.resolve(command.projectDev.getOrElse(".")).normalize.toAbsolutePath.normalize.toString
+    )
+    val runtimeargs = if (command.publishedTarget.nonEmpty) " --force-exit --no-default-components" else ""
     val fileparams = _file_param_aliases(command.fileParams)
     val fileparamcases = _file_param_cases(fileparams)
     val operationprefix = command.operationPrefix.getOrElse("")
@@ -154,7 +161,7 @@ object CliInstaller {
        |  esac
        |done
        |
-       |exec "$${cncf_args[@]}" "$$fixed_target" command "$${component_dev_args[@]}" "$${command_args[@]}"
+       |exec "$${cncf_args[@]}" "$$fixed_target" command${runtimeargs} "$${component_dev_args[@]}" "$${command_args[@]}"
        |""".stripMargin
   }
 

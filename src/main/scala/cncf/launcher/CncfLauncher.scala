@@ -14,7 +14,7 @@ import io.circe.syntax.*
  *  version Jul. 28, 2026
  *  version Aug. 14, 2026
  *  version Aug. 28, 2026
- * @version Oct. 17, 2026
+ * @version Oct. 31, 2026
  * @author  ASAMI, Tomoharu
  */
 final class CncfLauncher(
@@ -78,7 +78,7 @@ final class CncfLauncher(
       case install: CncfCommand.InstallCli =>
         _run_install_cli(install, configfiles, cncfconfigfiles)
       case execute: CncfCommand.Execute =>
-        _run_execute(execute, config)
+        _run_execute(_resolve_published_target(execute), config)
       case dev: CncfCommand.Dev =>
         _run_dev(dev, configfiles, cncfconfigfiles)
     }
@@ -462,6 +462,27 @@ final class CncfLauncher(
     }
   }
 
+  private def _resolve_published_target(command: CncfCommand.Execute): CncfCommand.Execute = {
+    val selector = "--textus.component.version=newest"
+    if (!command.args.contains(selector)) command
+    else {
+      val name = command.args.collectFirst {
+        case value if value.startsWith("--textus.component=") => value.stripPrefix("--textus.component=")
+      }.getOrElse(throw CncfException("newest requires a named component"))
+      val entry = CncfComponentRepositoryDiscovery(paths).show(name, Some("car"), false, Vector.empty).artifact
+      if (entry.status != "active") throw CncfException(s"local component is not active: $name")
+      val catalogpath = paths.localRepository.resolve("repository/catalog/car")
+        .resolve(entry.namespace.get.replace('.', '/')).resolve(s"${entry.artifactId}.yaml")
+      val catalog = CncfRepositoryArtifactCatalog.parse(Files.readString(catalogpath, StandardCharsets.UTF_8))
+      val version = catalog.versions.filter(_.status.forall(_ != "disabled"))
+        .sortWith((a, b) => RuntimeVersionOrdering.compare(a.version, b.version) < 0).lastOption.map(_.version)
+        .getOrElse(throw CncfException(s"local component catalog has no enabled version: $name"))
+      command.copy(args = command.args.map(value =>
+        if (value == selector) s"--textus.component.version=$version" else value
+      ))
+    }
+  }
+
   private def _close_server_sessions(
     evidence: CncfLocalServerEvidenceSession,
     registration: CncfTextusControlCenterRegistrationSession
@@ -493,6 +514,14 @@ final class CncfLauncher(
     configfiles: Vector[String],
     cncfconfigfiles: Vector[String]
   ): CncfCommand.InstallCli = {
+    if (command.publishedTarget.nonEmpty) {
+      // A published command resolves its component on every invocation. It
+      // neither prepares a source checkout nor captures its classpath/archive.
+      val config = LauncherConfig.load(paths, configfiles, environment)
+      return command.copy(
+        launcherDevDir = config.launcherDevDir.map(p => paths.cwd.resolve(p).normalize.toAbsolutePath.toString)
+      )
+    }
     val shouldpinruntime =
       command.runtimeVersion.nonEmpty ||
         command.runtimeSelectionPolicy.nonEmpty ||

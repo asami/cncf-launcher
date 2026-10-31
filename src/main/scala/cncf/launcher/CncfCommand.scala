@@ -5,7 +5,7 @@ package cncf.launcher
  *  version Jun. 29, 2026
  *  version Jul. 28, 2026
  *  version Aug. 12, 2026
- * @version Oct. 17, 2026
+ * @version Oct. 31, 2026
  * @author  ASAMI, Tomoharu
  */
 sealed trait CncfCommand
@@ -23,10 +23,18 @@ object CncfCommand {
     runtimeSelectionPolicy: Option[RuntimeSelectionPolicy] = None,
     runtimeNoCompatiblePolicy: Option[RuntimeNoCompatiblePolicy] = None,
     runtimeDevDir: Option[String] = None,
-    launcherDevDir: Option[String] = None
+    launcherDevDir: Option[String] = None,
+    publishedTarget: Option[CncfArtifactSelector] = None
   ) extends CncfCommand {
+    if (publishedTarget.nonEmpty && (projectDev.nonEmpty || componentDevDirs.nonEmpty))
+      throw CncfException("--published-target cannot be combined with source development targets")
+    publishedTarget.foreach { target =>
+      if (target.name.startsWith("-") || target.name.contains("/") || target.name.contains("\\") ||
+          target.name == "." || target.name == ".." || target.kind != CncfArtifactKind.Auto)
+        throw CncfException("--published-target requires a named component[:version]")
+    }
     def installedName: String =
-      if (name.endsWith("-dev")) name else s"${name}-dev"
+      if (publishedTarget.nonEmpty || name.endsWith("-dev")) name else s"${name}-dev"
   }
 
   final case class Execute(
@@ -314,6 +322,7 @@ object CncfCommandParser {
   ): CncfCommand.InstallCli = {
     var name: Option[String] = None
     var projectdev: Option[String] = None
+    var publishedtarget: Option[CncfArtifactSelector] = None
     var operationprefix: Option[String] = None
     var bindir: Option[String] = None
     var fileparams = Vector.empty[String]
@@ -322,6 +331,13 @@ object CncfCommandParser {
     var i = 0
     while (i < args.length) {
       args(i) match {
+        case "--published-target" =>
+          if (i + 1 >= args.length) throw CncfException("--published-target requires a value")
+          publishedtarget = Some(CncfArtifactSelector.parse(args(i + 1)))
+          i += 2
+        case x if x.startsWith("--published-target=") =>
+          publishedtarget = Some(CncfArtifactSelector.parse(x.stripPrefix("--published-target=")))
+          i += 1
         case "--project-dev" =>
           if (i + 1 >= args.length) throw CncfException("--project-dev requires a value")
           projectdev = Some(args(i + 1))
@@ -379,7 +395,8 @@ object CncfCommandParser {
       runtimeVersion = runtimeversion,
       runtimeSelectionPolicy = selectionpolicy,
       runtimeNoCompatiblePolicy = nocompatiblepolicy,
-      runtimeDevDir = runtimedevdir
+      runtimeDevDir = runtimedevdir,
+      publishedTarget = publishedtarget
     )
   }
 
@@ -800,7 +817,7 @@ object CncfCommandParser {
       |  cncf launcher lifecycle ensure
       |  cncf launcher lifecycle submit --request-id <id> --idempotency-key <key> --artifact-id <artifact> --action <start|stop|restart> --operator-subject-id <subject> --deadline-at <instant>
       |  cncf launcher lifecycle lookup <request-id>
-      |  cncf [--runtime <version>] [--runtime-dev-dir <dir>] install-cli <command-base-name> [--project-dev <dir>] [--component-dev-dir <dir>...] [--operation-prefix <component.service>] [--file-param <name>...] [--bin-dir <dir>] [--overwrite]
+      |  cncf [--runtime <version>] [--runtime-dev-dir <dir>] install-cli <command-base-name> [--project-dev <dir> | --published-target <component[:version]>] [--component-dev-dir <dir>...] [--operation-prefix <component.service>] [--file-param <name>...] [--bin-dir <dir>] [--overwrite]
       |  cncf [--runtime <version>|--runtime-dev-dir <dir>|--runtime-bundle-dir <dir>] <target> command <operation> [args...]
       |  cncf [--runtime <version>|--runtime-dev-dir <dir>|--runtime-bundle-dir <dir>] <target> server [args...]
       |  cncf [--runtime <version>|--runtime-dev-dir <dir>|--runtime-bundle-dir <dir>] <target> client [args...]

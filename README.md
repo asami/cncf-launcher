@@ -74,7 +74,24 @@ as a runtime property.
 
 ## Development CLI Installation
 
-`cncf install-cli` installs a development command that delegates to
+For a locally published development SNAPSHOT, install a repository target:
+
+```bash
+cncf --runtime 0.5.3-SNAPSHOT install-cli sm-workflow \
+  --published-target org.simplemodeling.textus.SmWorkflow \
+  --bin-dir "$HOME/bin"
+sm-workflow meta.help org.simplemodeling.textus.SmWorkflow
+```
+
+This installs `sm-workflow` without a `-dev` suffix. Omitting the component version
+selects `newest`: each invocation compares enabled stable and SNAPSHOT versions
+in the local component catalog, preferring stable for an equal base version.
+A version bump needs no command reinstallation. A subsequent `publishLocal` supplies the next
+invocation. The installed command retains the caller's cwd and does not read a
+source checkout or keep its own runtime image. See the
+[published CLI contract](docs/spec/published-cli-installation.md).
+
+Without `--published-target`, `cncf install-cli` installs a development command that delegates to
 `cncf <fixed-target> command` against a local project checkout. This is intended for
 component developers. General users should use `textus install-cli`, which
 delegates to packaged CAR/SAR artifacts.
