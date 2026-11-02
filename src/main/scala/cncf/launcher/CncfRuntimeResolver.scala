@@ -164,14 +164,41 @@ final class CoursierCncfRuntimeResolver(
 
 class CncfInvoker {
   def invoke(classpath: Vector[Path], args: Vector[String]): Int = {
-    val urls = classpath.map(_.toUri.toURL).toArray
-    val parent = ClassLoader.getPlatformClassLoader
-    val loader = new java.net.URLClassLoader(urls, parent)
     val old = Thread.currentThread().getContextClassLoader
     val oldclasspath = sys.props.get("java.class.path")
+    val resource = InvocationClasspath.open(classpath)
+    var failure: Throwable = null
     try {
-      Thread.currentThread().setContextClassLoader(loader)
-      sys.props.update("java.class.path", classpath.map(_.toString).mkString(java.io.File.pathSeparator))
+      Thread.currentThread().setContextClassLoader(resource.loader)
+      sys.props.update("java.class.path", resource.classpath.map(_.toString).mkString(java.io.File.pathSeparator))
+      _invoke_main(resource.loader, args)
+    } catch {
+      case primary: Throwable =>
+        failure = primary
+        throw primary
+    } finally {
+      val failing = failure != null
+      def _cleanup_(action: => Unit): Unit = {
+        try action catch {
+          case error: Throwable =>
+            if (failure == null) failure = error
+            else if (failure ne error) failure.addSuppressed(error)
+        }
+      }
+      _cleanup_ {
+        oldclasspath match {
+          case Some(value) => sys.props.update("java.class.path", value)
+          case None => sys.props.remove("java.class.path")
+        }
+      }
+      _cleanup_(Thread.currentThread().setContextClassLoader(old))
+      _cleanup_(resource.close())
+      if (!failing && failure != null) throw failure
+    }
+  }
+
+  private def _invoke_main(loader: ClassLoader, args: Vector[String]): Int = {
+    try {
       val mainclass = Class.forName("org.goldenport.cncf.CncfMain", true, loader)
       val main = mainclass.getMethod("main", classOf[Array[String]])
       main.invoke(null, args.toArray)
@@ -187,13 +214,6 @@ class CncfInvoker {
         } else {
           throw cause
         }
-    } finally {
-      oldclasspath match {
-        case Some(value) => sys.props.update("java.class.path", value)
-        case None => sys.props.remove("java.class.path")
-      }
-      Thread.currentThread().setContextClassLoader(old)
-      loader.close()
     }
   }
 }

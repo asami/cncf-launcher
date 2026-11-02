@@ -14,7 +14,8 @@ import io.circe.syntax.*
  *  version Jul. 28, 2026
  *  version Aug. 14, 2026
  *  version Aug. 28, 2026
- * @version Oct. 31, 2026
+ *  version Oct. 31, 2026
+ * @version Nov. 1, 2026
  * @author  ASAMI, Tomoharu
  */
 final class CncfLauncher(
@@ -464,22 +465,27 @@ final class CncfLauncher(
 
   private def _resolve_published_target(command: CncfCommand.Execute): CncfCommand.Execute = {
     val selector = "--textus.component.version=newest"
-    if (!command.args.contains(selector)) command
+    if (command.args.size < 2 || !command.args.head.startsWith("--textus.component=") ||
+      command.args(1) != selector) command
     else {
-      val name = command.args.collectFirst {
-        case value if value.startsWith("--textus.component=") => value.stripPrefix("--textus.component=")
-      }.getOrElse(throw CncfException("newest requires a named component"))
+      val name = command.args.head.stripPrefix("--textus.component=")
       val entry = CncfComponentRepositoryDiscovery(paths).show(name, Some("car"), false, Vector.empty).artifact
       if (entry.status != "active") throw CncfException(s"local component is not active: $name")
       val catalogpath = paths.localRepository.resolve("repository/catalog/car")
         .resolve(entry.namespace.get.replace('.', '/')).resolve(s"${entry.artifactId}.yaml")
       val catalog = CncfRepositoryArtifactCatalog.parse(Files.readString(catalogpath, StandardCharsets.UTF_8))
       val version = catalog.versions.filter(_.status.forall(_ != "disabled"))
-        .sortWith((a, b) => RuntimeVersionOrdering.compare(a.version, b.version) < 0).lastOption.map(_.version)
+        .sortWith((a, b) => RuntimeVersionOrdering.compare(a.version, b.version) < 0).lastOption
         .getOrElse(throw CncfException(s"local component catalog has no enabled version: $name"))
-      command.copy(args = command.args.map(value =>
-        if (value == selector) s"--textus.component.version=$version" else value
-      ))
+      val carroot = paths.localRepository.resolve("repository/car").toAbsolutePath.normalize
+      val defaultcar = carroot.resolve(entry.namespace.get.replace('.', '/')).resolve(entry.artifactId)
+        .resolve(version.version).resolve(s"${entry.artifactId}-${version.version}.car")
+      val car = version.file.map(paths.localRepository.resolve(_)).getOrElse(defaultcar).toAbsolutePath.normalize
+      if (!car.startsWith(carroot) || !Files.isRegularFile(car))
+        throw CncfException(s"local component catalog points to a missing or invalid CAR: $name:${version.version}: $car")
+      if (!car.toRealPath().startsWith(carroot.toRealPath()))
+        throw CncfException(s"local component CAR is outside the repository/car root: $car")
+      command.copy(args = Vector(s"--component-file=$car") ++ command.args.drop(2))
     }
   }
 

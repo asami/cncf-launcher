@@ -6,7 +6,7 @@ import scala.sys.process.*
 
 /*
  * @since   Oct. 31, 2026
- * @version Oct. 31, 2026
+ * @version Nov. 1, 2026
  * @author  ASAMI, Tomoharu
  */
 final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSpecSupport {
@@ -37,22 +37,98 @@ final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSp
         Files.createDirectories(index.getParent)
         val catalog = paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml")
         Files.createDirectories(catalog.getParent)
-        val invocation = Vector("--runtime", "0.5.3-SNAPSHOT", "org.example.Sample:newest", "command", "example.read")
+        val payload = "{\"text\":\"literal $HOME; a b\"}"
+        val invocation = Vector("--runtime", "0.5.3-SNAPSHOT", "org.example.Sample:newest", "command", "example.read", "--input", payload)
         for ((versions, version) <- Vector(
           Vector("0.2.0", "0.3.0-SNAPSHOT") -> "0.3.0-SNAPSHOT",
           Vector("0.3.0-SNAPSHOT", "0.3.0") -> "0.3.0",
           Vector("0.9.0", "0.10.0-SNAPSHOT") -> "0.10.0-SNAPSHOT")) {
           Files.writeString(index, _index(versions.head))
-          Files.writeString(catalog, "versions:\n" + versions.map(v => s"  - version: $v\n    status: active\n").mkString)
+          Files.writeString(catalog, "versions:\n" + versions.map { v =>
+            val car = _published_car(paths, v)
+            s"  - version: $v\n    status: active\n    file: ${paths.localRepository.relativize(car)}\n"
+          }.mkString)
+          val selectedcar = paths.localRepository.resolve(s"repository/car/org/example/example-sample/$version/example-sample-$version.car")
           When(s"normal startup observes publication $version")
           launcher.run(invocation) shouldBe 0
-          Then("CNCF receives the actual local snapshot version")
-          invoker.lastArgs should contain(s"--textus.component.version=$version")
-          invoker.lastArgs should not contain "--textus.component.version=newest"
+          Then("CNCF receives the selected published CAR and the literal operation arguments")
+          invoker.lastArgs should contain(s"--component-file=$selectedcar")
+          invoker.lastArgs.exists(_.startsWith("--textus.component=")) shouldBe false
+          invoker.lastArgs.exists(_.startsWith("--textus.component.version=")) shouldBe false
+          invoker.lastArgs.takeRight(4) shouldBe Vector("command", "example.read", "--input", payload)
+          invoker.lastClasspath shouldBe Vector(paths.cwd.resolve("fake-cncf-0.5.3-SNAPSHOT.jar"))
         }
-        And("a missing local snapshot is a startup failure")
+        Given("the local repository index is missing")
         Files.delete(index)
-        intercept[CncfException](launcher.run(invocation))
+        When("the same moving target is requested again")
+        val failure = intercept[CncfException](launcher.run(invocation))
+        Then("startup refuses the missing index")
+        failure shouldBe a[CncfException]
+      }
+    }
+
+    "use the standard published CAR location when an enabled catalog version omits its file" in {
+      Given("an enabled catalog version and its actual CAR at the standard local location")
+      _with_host { paths =>
+        val car = _published_car(paths, "0.3.0")
+        _write(paths.localRepository.resolve("repository/catalog/index.json"), _index("0.3.0"))
+        _write(paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml"),
+          "versions:\n  - version: 0.3.0\n    status: active\n")
+        val invoker = FakeInvoker()
+        val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
+        When("normal startup resolves the newest target without an explicit catalog file")
+        val code = launcher.run(Vector("--runtime", "0.5.3-SNAPSHOT", "org.example.Sample:newest", "command", "example.read"))
+        Then("the existing standard CAR is passed through the normal component-file activation")
+        code shouldBe 0
+        invoker.lastArgs should contain(s"--component-file=$car")
+        invoker.lastArgs.exists(_.startsWith("--textus.component=")) shouldBe false
+        invoker.lastArgs.exists(_.startsWith("--textus.component.version=")) shouldBe false
+      }
+    }
+
+    "preserve literal activation-like operation arguments after the delimiter when resolving newest" in {
+      Given("a published CAR and operation arguments matching the generated activation pair")
+      _with_host { paths =>
+        val car = _published_car(paths, "0.3.0")
+        _write(paths.localRepository.resolve("repository/catalog/index.json"), _index("0.3.0"))
+        _write(paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml"),
+          "versions:\n  - version: 0.3.0\n    status: active\n")
+        val suffix = Vector("command", "example.read", "--",
+          "--textus.component=org.example.Sample", "--textus.component.version=newest")
+        val invoker = FakeInvoker()
+        val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
+        When("normal startup replaces the leading newest activation pair")
+        val code = launcher.run(Vector("--runtime", "0.5.3-SNAPSHOT", "org.example.Sample:newest") ++ suffix)
+        Then("only the leading pair changes and the entire literal operation suffix is retained")
+        code shouldBe 0
+        invoker.lastArgs shouldBe Vector(s"--component-file=$car") ++ suffix
+      }
+    }
+
+    "refuse missing disabled or out-of-root published CAR selections before invocation" in {
+      for (problem <- Vector("missing", "disabled", "outside")) {
+        Given(s"a local catalog whose selected CAR is $problem")
+        _with_host { paths =>
+          val version = "0.3.0"
+          val car = _published_car(paths, version)
+          val file = if (problem == "outside") {
+            val outside = paths.localRepository.resolve("outside.car")
+            Files.writeString(outside, "fixture")
+            "repository/car/../../outside.car"
+          } else paths.localRepository.relativize(car).toString
+          if (problem == "missing") Files.delete(car)
+          val status = if (problem == "disabled") "disabled" else "active"
+          _write(paths.localRepository.resolve("repository/catalog/index.json"), _index(version))
+          _write(paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml"),
+            s"versions:\n  - version: $version\n    status: $status\n    file: $file\n")
+          val invoker = FakeInvoker()
+          val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
+          When("normal startup resolves the newest target")
+          val failure = intercept[CncfException](launcher.run(Vector("org.example.Sample:newest", "command", "example.read")))
+          Then("resolution fails before CNCF receives any arguments")
+          failure.getMessage should include(if (problem == "disabled") "no enabled version" else "missing or invalid CAR")
+          invoker.lastArgs shouldBe empty
+        }
       }
     }
 
@@ -126,4 +202,10 @@ final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSp
 
   private def _index(version: String): String =
     s"""{"schemaVersion":"cncf.component-repository-index.v2","generatedAt":"2026-10-31T00:00:00Z","artifacts":[{"kind":"car","namespace":"org.example","id":"Sample","artifactId":"example-sample","catalog":"car/org/example/example-sample.yaml","status":"active","latestSnapshot":"$version"}]}"""
+
+  private def _published_car(paths: LauncherPaths, version: String): Path = {
+    val car = paths.localRepository.resolve(s"repository/car/org/example/example-sample/$version/example-sample-$version.car")
+    _write(car, "fixture")
+    car
+  }
 }
