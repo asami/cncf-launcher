@@ -15,7 +15,7 @@ import io.circe.syntax.*
  *  version Aug. 14, 2026
  *  version Aug. 28, 2026
  *  version Oct. 31, 2026
- * @version Nov. 1, 2026
+ * @version Nov. 28, 2026
  * @author  ASAMI, Tomoharu
  */
 final class CncfLauncher(
@@ -464,19 +464,43 @@ final class CncfLauncher(
   }
 
   private def _resolve_published_target(command: CncfCommand.Execute): CncfCommand.Execute = {
-    val selector = "--textus.component.version=newest"
+    val prefix = "--textus.component.version="
+    val publishedwrapper = command.args.slice(2, 5) == Vector("command", "--force-exit", "--no-default-components")
     if (command.args.size < 2 || !command.args.head.startsWith("--textus.component=") ||
-      command.args(1) != selector) command
+      !command.args(1).startsWith(prefix) ||
+      (command.args(1) != prefix + "newest" && !publishedwrapper)) command
     else {
       val name = command.args.head.stripPrefix("--textus.component=")
+      val requested = command.args(1).stripPrefix(prefix)
       val entry = CncfComponentRepositoryDiscovery(paths).show(name, Some("car"), false, Vector.empty).artifact
+      if (!entry.qualifiedComponentId.contains(name)) throw CncfException(s"noncanonical component identity: $name")
       if (entry.status != "active") throw CncfException(s"local component is not active: $name")
-      val catalogpath = paths.localRepository.resolve("repository/catalog/car")
-        .resolve(entry.namespace.get.replace('.', '/')).resolve(s"${entry.artifactId}.yaml")
-      val catalog = CncfRepositoryArtifactCatalog.parse(Files.readString(catalogpath, StandardCharsets.UTF_8))
-      val version = catalog.versions.filter(_.status.forall(_ != "disabled"))
-        .sortWith((a, b) => RuntimeVersionOrdering.compare(a.version, b.version) < 0).lastOption
-        .getOrElse(throw CncfException(s"local component catalog has no enabled version: $name"))
+      val catalogroot = paths.localRepository.resolve("repository/catalog/car").toAbsolutePath.normalize
+      val catalogpath = catalogroot.resolve(entry.namespace.get.replace('.', '/')).resolve(s"${entry.artifactId}.yaml")
+      if (!Files.isRegularFile(catalogpath) || !catalogpath.toRealPath().startsWith(catalogroot.toRealPath()))
+        throw CncfException(s"missing or invalid component catalog: $name")
+      val text = Files.readString(catalogpath, StandardCharsets.UTF_8)
+      val fields = SimpleYaml.parse(text)
+      Vector("kind" -> "car", "namespace" -> entry.namespace.get, "id" -> entry.id.get,
+        "artifactId" -> entry.artifactId).foreach { case (key, expected) =>
+        if (fields.get(key).exists(_ != Vector(expected)))
+          throw CncfException(s"component catalog $key conflicts with index: $name")
+      }
+      val catalog = CncfRepositoryArtifactCatalog.parse(text)
+      val enabled = catalog.versions.filter(_.status.forall(_ != "disabled"))
+      val candidates = if (requested == "newest") enabled else enabled.filter(_.version == requested)
+      if (catalog.versions.groupBy(_.version).exists { case (key, values) =>
+        values.size > 1 && (requested == "newest" || key == requested)
+      })
+        throw CncfException(s"ambiguous component catalog version: $name:$requested")
+      val version = candidates.sortWith((a, b) => RuntimeVersionOrdering.compare(a.version, b.version) < 0).lastOption
+        .getOrElse(throw CncfException(s"local component catalog has no enabled version: $name:$requested"))
+      val blocks = text.split("(?m)^\\s*-\\s+version:").drop(1).toVector
+      val selected = blocks.filter(_.linesIterator.nextOption().exists(_.trim.stripPrefix("\"").stripSuffix("\"") == version.version))
+      selected.foreach { block =>
+        val components = "(?m)^\\s+component:\\s*(.+?)\\s*$".r.findAllMatchIn(block).map(_.group(1).trim.stripPrefix("\"").stripSuffix("\"")).toVector
+        if (components.exists(_ != name)) throw CncfException(s"component catalog version conflicts with identity: $name:${version.version}")
+      }
       val carroot = paths.localRepository.resolve("repository/car").toAbsolutePath.normalize
       val defaultcar = carroot.resolve(entry.namespace.get.replace('.', '/')).resolve(entry.artifactId)
         .resolve(version.version).resolve(s"${entry.artifactId}-${version.version}.car")
@@ -485,8 +509,39 @@ final class CncfLauncher(
         throw CncfException(s"local component catalog points to a missing or invalid CAR: $name:${version.version}: $car")
       if (!car.toRealPath().startsWith(carroot.toRealPath()))
         throw CncfException(s"local component CAR is outside the repository/car root: $car")
-      command.copy(args = Vector(s"--component-file=$car") ++ command.args.drop(2))
+      _validate_published_car(car, name, entry, version.version)
+      val callerargs = command.args.drop(2)
+      val args = if (publishedwrapper) {
+        val (bootstrap, literal) = callerargs.span(_ != "--")
+        (bootstrap :+ s"--repository-dir=$carroot") ++ literal
+      } else callerargs
+      command.copy(args = s"--component-file=$car" +: args)
     }
+  }
+
+  private def _validate_published_car(car: Path, name: String, entry: CncfComponentRepositoryEntry, version: String): Unit = {
+    val valid = Try {
+      val zip = new ZipFile(car.toFile)
+      try {
+        def _json_(path: String): io.circe.Json = {
+          val item = Option(zip.getEntry(path)).getOrElse(throw CncfException(s"missing CAR metadata: $path"))
+          val in = zip.getInputStream(item)
+          val text = try new String(in.readAllBytes(), StandardCharsets.UTF_8) finally in.close()
+          io.circe.parser.parse(text).fold(error => throw error, identity)
+        }
+        val runtime = _json_("car-runtime-manifest.json").hcursor
+        val abi = _json_("abi-manifest.json").hcursor
+        runtime.get[String]("schemaVersion").toOption.contains("cncf.car-runtime-manifest.v1") &&
+          runtime.downField("car").get[String]("name").toOption.contains(entry.artifactId) &&
+          runtime.downField("car").get[String]("version").toOption.contains(version) &&
+          runtime.downField("car").get[String]("component").toOption.contains(name) &&
+          abi.get[String]("format").toOption.contains("cozy.car.abi-manifest.v2") &&
+          abi.downField("component").get[String]("namespace").toOption == entry.namespace &&
+          abi.downField("component").get[String]("id").toOption == entry.id &&
+          abi.downField("component").get[String]("version").toOption.contains(version)
+      } finally zip.close()
+    }.getOrElse(false)
+    if (!valid) throw CncfException(s"published CAR metadata conflicts with catalog: $name:$version: $car")
   }
 
   private def _close_server_sessions(
