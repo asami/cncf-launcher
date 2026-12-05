@@ -132,6 +132,69 @@ final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSp
       }
     }
 
+    "resolve the exact pinned version on each no-default invocation" in {
+      Given("two catalog versions and a pinned published command")
+      _with_host { paths =>
+        val version = "0.3.0-SNAPSHOT"
+        val car = _published_car(paths, version)
+        _published_car(paths, "0.4.0")
+        _write(paths.localRepository.resolve("repository/catalog/index.json"), _index(version))
+        val catalog = paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml")
+        _write(catalog, s"versions:\n  - version: $version\n    status: active\n  - version: 0.4.0\n    status: active\n")
+        val suffix = Vector("command", "--force-exit", "--no-default-components", "example.read", "--input", "{\"x\":\"$HOME\"}", "--", "--textus.component.version=newest")
+        val invoker = FakeInvoker()
+        val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
+        When("the existing wrapper form invokes the pinned target")
+        launcher.run(Vector("--runtime", "0.5.6", s"org.example.Sample:$version") ++ suffix) shouldBe 0
+        Then("the exact CAR, runtime and literal suffix are retained")
+        invoker.lastArgs shouldBe Vector(s"--component-file=$car") ++ suffix
+        invoker.lastClasspath shouldBe Vector(paths.cwd.resolve("fake-cncf-0.5.6.jar"))
+        When("the same SNAPSHOT publication is replaced with conflicting metadata")
+        _published_car(paths, version, "Other")
+        Then("the next invocation reads it again and rejects it")
+        intercept[CncfException](launcher.run(Vector(s"org.example.Sample:$version") ++ suffix)).getMessage should include("metadata conflicts")
+      }
+    }
+
+    "reject invalid fixed selections without changing ordinary target-first execution" in {
+      for (problem <- Vector("missing-version", "disabled", "duplicate", "noncanonical", "wrong-version", "catalog-conflict", "symlink")) {
+        Given(s"a fixed target with $problem")
+        _with_host { paths =>
+          val version = "0.3.0-SNAPSHOT"
+          val car = _published_car(paths, version)
+          _write(paths.localRepository.resolve("repository/catalog/index.json"), _index(version))
+          val status = if (problem == "disabled") "disabled" else "active"
+          val selected = if (problem == "missing-version") "0.2.0" else version
+          val header = if (problem == "catalog-conflict") "namespace: org.other\n" else ""
+          val duplicate = if (problem == "duplicate") s"  - version: $version\n    status: active\n" else ""
+          _write(paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml"),
+            s"${header}versions:\n  - version: $version\n    status: $status\n$duplicate")
+          if (problem == "wrong-version") _published_car(paths, version, "Sample", "0.2.0")
+          if (problem == "symlink") {
+            val outside = paths.cwd.resolve("outside.car")
+            Files.move(car, outside)
+            Files.createSymbolicLink(car, outside)
+          }
+          val target = if (problem == "noncanonical") "example-sample" else "org.example.Sample"
+          val invoker = FakeInvoker()
+          val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
+          When("a published wrapper requests the fixed selection")
+          intercept[CncfException](launcher.run(Vector(s"$target:$selected", "command", "--force-exit", "--no-default-components", "example.read")))
+          Then("CNCF is not invoked")
+          invoker.lastArgs shouldBe empty
+        }
+      }
+      Given("a general fixed target without the published wrapper boundary")
+      _with_host { paths =>
+        val invoker = FakeInvoker()
+        val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
+        When("the target is executed without local catalog activation")
+        launcher.run(Vector("org.example.Sample:0.3.0", "command", "example.read")) shouldBe 0
+        Then("the original name and version are delegated")
+        invoker.lastArgs shouldBe Vector("--textus.component=org.example.Sample", "--textus.component.version=0.3.0", "command", "example.read")
+      }
+    }
+
     "transport literal parameters and host cwd through its generated executable" in {
       Given("a generated command and a bounded observing CNCF executable")
       _with_host { paths =>
@@ -203,9 +266,21 @@ final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSp
   private def _index(version: String): String =
     s"""{"schemaVersion":"cncf.component-repository-index.v2","generatedAt":"2026-10-31T00:00:00Z","artifacts":[{"kind":"car","namespace":"org.example","id":"Sample","artifactId":"example-sample","catalog":"car/org/example/example-sample.yaml","status":"active","latestSnapshot":"$version"}]}"""
 
-  private def _published_car(paths: LauncherPaths, version: String): Path = {
+  private def _published_car(paths: LauncherPaths, version: String, id: String = "Sample", manifestversion: String = ""): Path = {
     val car = paths.localRepository.resolve(s"repository/car/org/example/example-sample/$version/example-sample-$version.car")
-    _write(car, "fixture")
+    Files.createDirectories(car.getParent)
+    val actualversion = if (manifestversion.isEmpty) version else manifestversion
+    val zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(car))
+    try {
+      Vector(
+        "car-runtime-manifest.json" -> s"""{"schemaVersion":"cncf.car-runtime-manifest.v1","car":{"name":"example-sample","version":"$actualversion","component":"org.example.$id"}}""",
+        "abi-manifest.json" -> s"""{"format":"cozy.car.abi-manifest.v2","component":{"namespace":"org.example","id":"$id","version":"$actualversion"}}"""
+      ).foreach { case (name, text) =>
+        zip.putNextEntry(new java.util.zip.ZipEntry(name))
+        zip.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        zip.closeEntry()
+      }
+    } finally zip.close()
     car
   }
 }
