@@ -28,6 +28,14 @@ wrapper's `command --force-exit --no-default-components` form identifies this
 fixed-version activation; general fixed target-first execution retains its
 normal CNCF resolution. Explicit CAR, SAR and development targets retain their
 existing behavior.
+
+For both `newest` and pinned published commands, the wrapper disables default
+component activation with `--no-default-components`. The launcher adds the
+standard local `repository/car` directory as a search repository so CNCF can
+resolve additional CARs selected by the assembly. Explicit `--repository-dir`
+entries retain search precedence, and arguments after `--` are passed through
+literally.
+
 A SNAPSHOT command resolves the current local publication on each invocation.
 A missing local publication is a startup error and has no source fallback.
 Existing running invocations and workflow results are not replayed by installation

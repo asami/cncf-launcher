@@ -6,7 +6,7 @@ import scala.sys.process.*
 
 /*
  * @since   Oct. 31, 2026
- * @version Nov. 1, 2026
+ * @version Nov. 28, 2026
  * @author  ASAMI, Tomoharu
  */
 final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSpecSupport {
@@ -132,6 +132,30 @@ final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSp
       }
     }
 
+    "search the local CAR repository after explicit repositories for a newest published command" in {
+      Given("a published CAR and a caller supplying both a search repository and a literal repository argument")
+      _with_host { paths =>
+        val version = "0.3.0"
+        val car = _published_car(paths, version)
+        _write(paths.localRepository.resolve("repository/catalog/index.json"), _index(version))
+        _write(paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml"),
+          s"versions:\n  - version: $version\n    status: active\n")
+        val carroot = paths.localRepository.resolve("repository/car")
+        val explicitrepository = paths.cwd.resolve("caller-repository")
+        val bootstrap = Vector("command", "--force-exit", "--no-default-components",
+          s"--repository-dir=$explicitrepository", "example.read")
+        val literal = Vector("--", "--repository-dir=literal-repository")
+        val invoker = FakeInvoker()
+        val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
+        When("the wrapper requests the newest published version")
+        launcher.run(Vector("--runtime", "0.5.3-SNAPSHOT", "org.example.Sample:newest") ++ bootstrap ++ literal) shouldBe 0
+        Then("the primary CAR is activated and the local repository is appended to the search arguments")
+        And("default component activation stays disabled and the literal suffix is preserved")
+        invoker.lastArgs shouldBe (Vector(s"--component-file=$car") ++ bootstrap ++
+          Vector(s"--repository-dir=$carroot") ++ literal)
+      }
+    }
+
     "resolve the exact pinned version on each no-default invocation" in {
       Given("two catalog versions and a pinned published command")
       _with_host { paths =>
@@ -141,13 +165,17 @@ final class PublishedCliInstallationSpec extends AnyWordSpec with CncfLauncherSp
         _write(paths.localRepository.resolve("repository/catalog/index.json"), _index(version))
         val catalog = paths.localRepository.resolve("repository/catalog/car/org/example/example-sample.yaml")
         _write(catalog, s"versions:\n  - version: $version\n    status: active\n  - version: 0.4.0\n    status: active\n")
-        val suffix = Vector("command", "--force-exit", "--no-default-components", "example.read", "--input", "{\"x\":\"$HOME\"}", "--", "--textus.component.version=newest")
+        val carroot = paths.localRepository.resolve("repository/car")
+        val bootstrap = Vector("command", "--force-exit", "--no-default-components", "example.read", "--input", "{\"x\":\"$HOME\"}")
+        val literal = Vector("--", "--textus.component.version=newest")
+        val suffix = bootstrap ++ literal
         val invoker = FakeInvoker()
         val launcher = new CncfLauncher(paths, FakeResolver(), invoker)
         When("the existing wrapper form invokes the pinned target")
         launcher.run(Vector("--runtime", "0.5.6", s"org.example.Sample:$version") ++ suffix) shouldBe 0
-        Then("the exact CAR, runtime and literal suffix are retained")
-        invoker.lastArgs shouldBe Vector(s"--component-file=$car") ++ suffix
+        Then("the exact CAR and runtime are selected and the search repository precedes the literal suffix")
+        invoker.lastArgs shouldBe (Vector(s"--component-file=$car") ++ bootstrap ++
+          Vector(s"--repository-dir=$carroot") ++ literal)
         invoker.lastClasspath shouldBe Vector(paths.cwd.resolve("fake-cncf-0.5.6.jar"))
         When("the same SNAPSHOT publication is replaced with conflicting metadata")
         _published_car(paths, version, "Other")

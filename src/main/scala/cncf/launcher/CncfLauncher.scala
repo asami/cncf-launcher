@@ -15,7 +15,7 @@ import io.circe.syntax.*
  *  version Aug. 14, 2026
  *  version Aug. 28, 2026
  *  version Oct. 31, 2026
- * @version Nov. 1, 2026
+ * @version Nov. 28, 2026
  * @author  ASAMI, Tomoharu
  */
 final class CncfLauncher(
@@ -465,10 +465,10 @@ final class CncfLauncher(
 
   private def _resolve_published_target(command: CncfCommand.Execute): CncfCommand.Execute = {
     val prefix = "--textus.component.version="
+    val publishedwrapper = command.args.slice(2, 5) == Vector("command", "--force-exit", "--no-default-components")
     if (command.args.size < 2 || !command.args.head.startsWith("--textus.component=") ||
       !command.args(1).startsWith(prefix) ||
-      (command.args(1) != prefix + "newest" &&
-        command.args.slice(2, 5) != Vector("command", "--force-exit", "--no-default-components"))) command
+      (command.args(1) != prefix + "newest" && !publishedwrapper)) command
     else {
       val name = command.args.head.stripPrefix("--textus.component=")
       val requested = command.args(1).stripPrefix(prefix)
@@ -510,7 +510,12 @@ final class CncfLauncher(
       if (!car.toRealPath().startsWith(carroot.toRealPath()))
         throw CncfException(s"local component CAR is outside the repository/car root: $car")
       _validate_published_car(car, name, entry, version.version)
-      command.copy(args = Vector(s"--component-file=$car") ++ command.args.drop(2))
+      val callerargs = command.args.drop(2)
+      val args = if (publishedwrapper) {
+        val (bootstrap, literal) = callerargs.span(_ != "--")
+        (bootstrap :+ s"--repository-dir=$carroot") ++ literal
+      } else callerargs
+      command.copy(args = s"--component-file=$car" +: args)
     }
   }
 
